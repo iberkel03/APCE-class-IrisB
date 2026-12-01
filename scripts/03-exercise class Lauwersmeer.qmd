@@ -63,6 +63,10 @@ hist(data_F$clutchsize)
  ```{r}
  m1<-lm(clutchsize~annual_density, data=data_F)
 summary(m1)
+
+# this population laid 9.6 eggs (intercept - estimate)
+# slope (annual_density) is -0.05, meaning that for each increase in annual density, clutch size decreases by 0.05 eggs
+# density is treated as a continuous variable, so the slope is the same for each increase in density
 ```
 
 # visualisation regression
@@ -74,11 +78,13 @@ ggplot(data_F, aes(x=annual_density, y=clutchsize)) +
               se=FALSE)+
   theme_classic(base_size = 15)
 ```
+
 # check residuals
 ```{r}
 # check residuals
 plot(m1)
 hist(residuals(m1))
+# no problems in this dataset
 ```
 
 # step 2. linear regression - density as factor
@@ -89,6 +95,12 @@ data_F <- data_F |>
 
 m2<-lm(clutchsize~density_cat, data=data_F)
 summary(m2)
+
+# density as a factor, outcome is affected
+# each density is treated as a separate category
+# at lowest density (intercept) clutch size is 10.4 eggs -> highest density is -2.2 eggs
+# here density is treated as a factor, so the slope is different for each density category -> compare each density  
+# you lose power (degrees of freedom) when overfitting your model with too many parameters
 ```
 
 # step 3. linear regression - taking annual means
@@ -103,9 +115,9 @@ data_means <- data_F |>
     CS_se = CS_sd / sqrt(n_obs),
     .groups = "drop"
   )
+# group and summarize so you can calculate mean clutch size
 
 # using mean clutch size in the lm
-
 m3<-lm(CS_avg~annual_density, data=data_means)
 summary(m3)
 
@@ -116,10 +128,15 @@ ggplot(data_means, aes(x=annual_density, y=CS_avg)) +
   geom_smooth(method=lm,   # Add linear regression line
               se=FALSE)+
   theme_classic(base_size = 15)
+# degrees of freedom is way lower than other model (because you use mean), so you lose a lot of data points
+# went to less significant results
+# stats on stats in a way -> Error increases: less data points, less power, less significant results
+# manipulating data can have big consequences
 ```
 
 # step 4 mixed models
 ```{r}
+# always a factor (categorical) as random effect: rule of thumb at least 6 levels
 
 m4 <- glmmTMB::glmmTMB(
   clutchsize ~ +(1|individual_id), # individual_id is fitted as a random effect to account for repeated measurements within females
@@ -130,6 +147,9 @@ m4
 summary(m4)
 confint(m4)
 
+# when you are adding a effects, you are trying to explain your model (variance)
+# with adding fixed effects you are decreasing the variance
+# with adding random effects you are trying to divide the variance into different components (between and within individuals for example)
 ```
 
 # calculating repeatability of clutch size based on m4
@@ -149,6 +169,9 @@ var_residual <- sigma(m4)^2
 # Calculate repeatability
 R_m4 <- var_individual / (var_individual + var_residual)
 R_m4
+
+var_individual
+var_residual
 ```
 
 # adding a fixed effect
@@ -179,6 +202,7 @@ var_residual <- sigma(m5)^2
 R_m5 <- var_individual / (var_individual + var_residual)
 R_m5
 ```
+
 # adding a random effect
 ```{r}
 m6 <- glmmTMB::glmmTMB(
