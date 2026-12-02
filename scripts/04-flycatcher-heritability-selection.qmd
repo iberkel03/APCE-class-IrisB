@@ -1,0 +1,273 @@
+---
+title: "-04-calculate-heritability and selection based on parent-offspring data"
+subtitle: "Drenthe Pied Flycatcher Pedigree data, and trait data including fitness"
+author: "Christiaan Both"
+date: "2026-12-1"
+editor_options:
+  chunk_output_type: console
+execute:
+  output: false
+  warning: false
+  message: false
+---
+
+# First read the setup file for functions as reading your google sheet database. 
+
+```{r}
+# include the setup file 
+source(here::here("scripts","01-setup.R"))
+```
+
+# Authenticate & read the Google sheets database
+This reads the flycatcher data from Drenthe from Google sheets
+
+```{r}
+gsheets_auth()  # you can put: email="c.both@rug.nl"
+
+data<-read_gsdb("https://docs.google.com/spreadsheets/d/13Ol1Q9yaT4JMfscpIljjFuEjAi8FpHuAWygV4xXX6DI")
+
+# This is needed for comments
+str(data)
+```
+
+# Select the data needed for the exercise: other exercise
+```{r}
+# Convert nestbox_id to character
+data$dim_nestboxes <- data$dim_nestboxes |>
+  dplyr::mutate(nestbox_id = as.character(nestbox_id))
+
+data$fact_biometry <- data$fact_biometry |>
+  dplyr::mutate(nestbox_id = as.character(nestbox_id))
+
+# Create data_F (female data)
+data_F <- data$fact_biometry |>
+  dplyr::left_join(data$dim_individuals, by = "individual_id") |>
+  dplyr::filter(sex == 1) |> # select for females only
+  dplyr::left_join(data$dim_years, by = "year") |>
+  dplyr::left_join(data$dim_nestboxes, by = "nestbox_id") |>
+  dplyr::select(-c(layingdate, wing, tarsus, weight,
+                   fledglingnumber, recruit, survival, x_gps, y_gps)) # remove unecessary columns
+
+str(data$fact_biometry)
+str(data$dim_nestboxes)
+```
+
+# Calculate repeatability of a trait
+```{r}
+# Select relevant data needed for the exercise
+data_repeat <- data$fact_pfadult_id_year |>
+  select(individual_id, year, sex, tarsus) |>
+  filter(!is.na(tarsus)) |>
+  mutate(
+    individual_id = factor(individual_id),
+    year          = factor(year),
+    sex           = factor(sex, levels = c(1, 2), labels = c("female", "male"))
+  )
+
+str(data_repeat)        # check: individual_id, year, sex = Factor; tarsus = num
+summary(data_repeat)
+
+# first try
+data_repeat <- data$fact_pfadult_id_year 
+data_repeat
+
+# make model with individual_id as random effect
+m_tarsus <- glmmTMB::glmmTMB(tarsus ~ (1|individual_id), family = gaussian(link = "identity"),
+  data = data_repeat
+)
+summary(m_tarsus)
+confint(m_tarsus)
+
+# calculate repeatability
+# Extract variance components
+var_components <- as.data.frame(glmmTMB::VarCorr(m_tarsus)$cond)
+print(var_components)
+names(var_components)
+
+# Random effect variance
+var_individual <- as.numeric(glmmTMB::VarCorr(m_tarsus)$cond$individual_id[1, 1])
+
+# Residual variance
+var_residual <- sigma(m_tarsus)^2
+
+# Calculate repeatability
+R_m_tarsus <- var_individual / (var_individual + var_residual)
+R_m_tarsus
+
+
+# adding year as random effect
+m_tarsus_year <- glmmTMB::glmmTMB(tarsus ~ (1|individual_id) + (1|year), family = gaussian(link = "identity"),
+  data = data_repeat
+)
+summary(m_tarsus_year)
+confint(m_tarsus_year)
+
+# Extract variance components
+var_components2 <- as.data.frame(glmmTMB::VarCorr(m_tarsus_year)$cond)
+print(var_components2)
+names(var_components2)
+
+# Random effect variance
+var_year <- as.numeric(glmmTMB::VarCorr(m_tarsus_year)$cond$year[1,1])
+
+# Residual variance
+var_residual2 <- sigma(m_tarsus_year)^2
+
+# Calculate repeatability
+R_m_year <- var_individual / (var_individual + var_year + var_residual2)
+R_m_year
+
+
+# total sample size
+nrow(data_repeat)                      # number of measurements
+n_distinct(data_repeat$individual_id)  # number of individuals
+
+# per sex
+data_repeat |>
+  group_by(sex) |>
+  summarise(n_observations = n(),
+            n_individuals  = n_distinct(individual_id))
+
+# how many times each individual was measured
+data_repeat |>
+  count(individual_id) |>
+  count(n, name = "n_individuals")
+
+```
+
+# Calculate the heritability for a trait. Here arrival date is done as the example.
+Connect data from the pedigree with that of the adult trait data, in the following steps
+```{r}
+## make a data frame of average arrival date per individual over all years that this individual was breeding
+## include sex of the individual in that dataframe. Call it id_arrival
+# average tarsus per individual
+
+data_avg <- data_repeat |> group_by(individual_id, sex) |> summarise(tarsus_mean = mean(tarsus), n_meas = n(), .groups = "drop")
+data_avg
+nrow(data_avg) 
+
+## Make a dataframe in which you connect the average arrival date of
+## fathers and all their male offspring, by connecting this to the pedigree
+## use id_arrival as data file for arrival dates of individuals (both father and son)
+## that the dataframe data$fact_pf_pedigree as starting point
+## since in the pedrigree there are several individual_id's (child, father, mother), you should join with "left_join(id_arrival, join_by(child_id==individual_id))"
+
+# Average adult tarsus per individual (used for parents AND for adult offspring)
+adult_avg <- data$fact_pfadult_id_year |>
+  filter(!is.na(tarsus)) |>
+  group_by(individual_id) |>
+  summarise(sex = first(sex), tarsus_adult = mean(tarsus), .groups = "drop") |>
+  mutate(individual_id = as.character(individual_id),
+         sex = factor(sex, levels = c(1, 2), labels = c("female", "male")))
+
+# Offspring as fledgling (one record per individual)
+fledgling <- data$fact_pf_youngd12 |>
+  mutate(offspring_id = as.character(individual_id)) |>
+  group_by(offspring_id) |>
+  filter(n() == 1) |>
+  ungroup() |>
+  select(offspring_id, nest_id, tarsus_fledgling = tarsus)
+
+# Pedigree (one row per child)
+pedigree <- data$fact_pf_pedigree |>
+  mutate(across(c(child_id, dad_id, mum_id), as.character)) |>
+  group_by(child_id) |>
+  filter(n() == 1) |>
+  ungroup() |>
+  select(offspring_id = child_id, dad_id, mum_id)
+
+# ONE dataframe: pedigree + parent tarsus + offspring fledgling + offspring adult
+data_po <- pedigree |>
+  left_join(adult_avg |> filter(sex == "male") |>
+              select(dad_id = individual_id, tarsus_dad = tarsus_adult),
+            by = "dad_id") |>
+  left_join(adult_avg |> filter(sex == "female") |>
+              select(mum_id = individual_id, tarsus_mum = tarsus_adult),
+            by = "mum_id") |>
+  left_join(fledgling, by = "offspring_id") |>
+  left_join(adult_avg |>
+              select(offspring_id = individual_id, offspring_sex = sex,
+                     tarsus_adult_offspring = tarsus_adult),
+            by = "offspring_id") |>
+  mutate(tarsus_midparent = (tarsus_dad + tarsus_mum) / 2)
+
+data_po
+nrow(data_po)
+
+# lm: mid-parent vs offspring as adult (only survivors)
+# lm() leaves out rows with NA automatically, so only complete cases are used
+m_adult <- lm(tarsus_adult_offspring ~ tarsus_midparent, data = data_po)
+summary(m_adult)
+confint(m_adult)
+nobs(m_adult)                               # sample size
+coef(m_adult)["tarsus_midparent"]           # = heritability estimate
+ 
+# sample size 
+
+nrow(data_po)                      # number of measurements
+n_distinct(data_po$offspring_id)
+
+````
+
+One potential problem with this heritability is that it is artificially high, because parents and offspring share more the same environment, than unrelated individuals
+This is e.g. the case because arrival date has been changing over the years, and hence fathers that bred in the early days, also had offspring from these early years
+We want to correct for this. I have this as an example that I will show in class.
+
+
+# Selection differential
+Now we also want to calculate the selection differential on the same trait.
+The selection differential can be calculated on the basis of any fitness measure.
+Here we do this for the number of recruits and for the adult survival (i.e. 0 for no survival, 1 for survival to the next year)
+Based on fact_pfadult_id_year, you make a new dataframe called seldif.
+For this you filter for the right sex, group by year, and calculate the average of the trait, the SD of the trait, the sum of the multiplication trait*fitness, and the sum of the fitness.
+The weighted mean for the trait is then: (trait*fitness)/sum of fitness.
+
+Now you can calculate for each year the selection differential as: (weighted mean(trait)- mean (trait))/(SD(trait))
+To arrive at the selection differential for the whole period, you average all these annual selection differentials.
+
+```{r}
+
+# Selection differential on tarsus (annual, then averaged over years)
+# Males and females taken together (no filter on sex)
+# Needs: `data` = list of all sheets (as in your script) and tidyverse
+
+library(tidyverse)
+
+# Make the dataframe seldif for one fitness measure ----------------------------------
+# per year: mean trait, SD trait, sum(trait * fitness), sum(fitness)
+# then: weighted mean = sum(trait * fitness) / sum(fitness)
+#       selection differential = (weighted mean - mean trait) / SD trait
+# Rows without a fitness value (e.g. 2025 and 2026) are left out, so the mean and SD
+# of the trait are calculated on the same individuals as the weighted mean.
+make_seldif <- function(fitness) {
+  data$fact_pfadult_id_year |>
+    filter(!is.na(tarsus), !is.na(.data[[fitness]])) |>
+    mutate(fit = .data[[fitness]]) |>
+    group_by(year) |>
+    summarise(
+      n               = n(),
+      mean_trait      = mean(tarsus),
+      sd_trait        = sd(tarsus),
+      sum_trait_fit   = sum(tarsus * fit),
+      sum_fit         = sum(fit),
+      .groups = "drop"
+    ) |>
+    mutate(
+      weighted_mean   = sum_trait_fit / sum_fit,
+      seldifferential = (weighted_mean - mean_trait) / sd_trait
+    )
+}
+
+# Based on recruits and on adult survival ---------------------------------------------
+seldif_recruits <- make_seldif("recruits")
+seldif_survival <- make_seldif("survival")
+
+seldif_recruits   # look at the annual values
+
+# Overall selection differential = average of the annual values -----------------------
+mean(seldif_recruits$seldifferential, na.rm = TRUE)   # SelectionDifferential (based on recruits)
+mean(seldif_survival$seldifferential, na.rm = TRUE)   # SelectionDifferential (based on ad survival)
+
+
+
+````
