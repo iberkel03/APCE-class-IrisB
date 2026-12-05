@@ -1,0 +1,643 @@
+-----------------------------------------------------------
+title: "05-greattit-Lauwersmeer-miniproject"
+subtitle: "Lauwersmeer Female Great Tit Data analysis: laying date, clutch size, impact of spring temperature and the within/between individual variation"
+author: "Iris Berkel"
+date: "2026-12-3"
+editor_options:
+  chunk_output_type: console
+execute:
+  output: false
+  warning: false
+  message: false
+-----------------------------------------------------------
+Models to be fitted per trait (layingdate & clutchsize):
+m1  : (1|id)                              -> repeatability id
+m2  : (1|id) + (1|year)                   -> repeatability id + year
+m3  : Tspring + (1|id) + (1|year)         -> population effect of temperature
+m4  : m3 + (1|nestbox)                    -> repeatability id + year + nestbox
+m5  : T_within + T_between + (1|id) + (1|year) + (1|nestbox)  -> within / between-individual effect
+-----------------------------------------------------------
+
+# Setup work environment
+```{r}
+# include the setup file 
+source(here::here("scripts","01-setup.R"))
+```
+
+# Authenticate & read Google sheets database
+```{r}
+gsheets_auth()  
+
+data<-read_gsdb("https://docs.google.com/spreadsheets/d/10ftwcnis0hG8lLTPbWfEgOxTiErLVfSSDrt0hTB8ywE")
+
+str(data)
+```
+
+# Select and convert the relevant data needed for the project
+```{r}
+# Convert nestbox_id to character
+data$fact_biometry <- data$fact_biometry |>
+  dplyr::mutate(nestbox_id = as.character(nestbox_id))
+
+data$dim_nestboxes <- data$dim_nestboxes |>
+  dplyr::mutate(nestbox_id = as.character(nestbox_id))
+
+# Create data_f (female data)
+data_f <- data$fact_biometry |>
+  left_join(data$dim_individuals, by = "individual_id") |>
+  filter(sex == 1) |>      # select for females only
+  select(individual_id, nestbox_id, year, layingdate, clutchsize)
+
+# The same female-year combination sometimes appears twice (under two nestbox ids, with identical values = error?)
+n_before <- nrow(data_f)
+data_f <- data_f |> distinct(individual_id, year, .keep_all = TRUE)
+message("Removed ", n_before - nrow(data_f), "duplicate female-year rows")
+
+data_f <- data_f |>
+  left_join(data$dim_nestboxes |> select(nestbox_id, plot_id), by = "nestbox_id") |>
+  mutate(year_f = factor(year))    # year as grouping factor
+
+# Spring temperature per year (mean of daily Tmean):
+# Temperature window from MarchDay (1 = 1 March, 32 = 1 April)
+# 15 March - 20 April because that's the period when great tits are most likely to start laying eggs (ends before or around the start)
+win_start <- 15
+win_end   <- 51
+
+temp_year <- data$fact_temperature |>
+  filter(year >= 1994, year <= 2015,    # study years only (since temperature data is longer)
+         !is.na(MarchDay), MarchDay >= win_start, MarchDay <= win_end) |>
+  group_by(year) |>
+  summarise(Tspring = mean(Tmean, na.rm = TRUE), n_days = n(), .groups = "drop")
+print(table(temp_year$n_days))        # should be 37 days and 22 years, check
+
+# Centre temperature on the mean spring temperature over the 22 study years
+t_centre <- mean(temp_year$Tspring)
+t_centre
+
+data_f <- data_f |>
+  left_join(temp_year |> select(year, Tspring), by = "year") |>
+  mutate(Tspring_c = Tspring - t_centre)   # deviation from the average spring (0 = average year)
+
+# Check: Tspring keeps the real temperatures, Tspring_c is the deviation from the average year
+summary(data_f$Tspring)
+summary(data_f$Tspring_c)
+```
+
+# LAYING DATE: models, repeatability and within/between-individual effects
+```{r}
+# Drop the missing values first, so that all models (m1-m5) use exactly the same rows
+# (this also matters for the within/between centering later, which is based on the records in the model)
+data_lay <- data_f |>
+  dplyr::filter(!is.na(layingdate), !is.na(Tspring_c))
+
+nrow(data_f)
+nrow(data_lay)
+```
+
+## Model 1: individual_id is fitted as a random effect to account for repeated measurements within females
+```{r}
+m1_lay <- glmmTMB::glmmTMB(layingdate ~ (1|individual_id), 
+  family = gaussian(link = "identity"),
+  data = data_lay)
+m1_lay
+summary(m1_lay)
+confint(m1_lay)
+
+# CIs of the random effects are given as standard deviations (Std.Dev.): square them to get the variances (for the table)
+ci_m1_lay <- confint(m1_lay)
+ci_m1_lay[grepl("Std.Dev|sigma", rownames(ci_m1_lay)), , drop = FALSE]^2
+
+# Check residuals for mixed model assumptions
+par(mfrow = c(1, 3))
+hist(residuals(m1_lay), main = "Residuals m1_lay")
+qqnorm(residuals(m1_lay), main = "QQ-plot m1_lay"); qqline(residuals(m1_lay))
+plot(fitted(m1_lay), residuals(m1_lay), xlab = "Fitted", ylab = "Residuals", main = "Residuals vs fitted"); abline(h = 0, lty = 2)
+par(mfrow = c(1, 1))
+
+# Calculate repeatability based on m1_lay
+# Extract variance components
+var_components <- as.data.frame(glmmTMB::VarCorr(m1_lay)$cond)
+print(var_components)
+names(var_components)
+
+# Random effect variance
+var_individual <- as.numeric(glmmTMB::VarCorr(m1_lay)$cond$individual_id[1, 1])
+
+# Residual variance
+var_residual <- sigma(m1_lay)^2
+
+# Calculate repeatability
+R_m1_lay <- var_individual / (var_individual + var_residual)
+R_m1_lay
+var_individual
+var_residual
+```
+
+## Model 2: individual_id and year are fitted as random effects to account for repeated measurements within females and year-level variation
+```{r}
+m2_lay <- glmmTMB::glmmTMB(layingdate ~ +(1|individual_id) + (1|year_f), 
+  family = gaussian(link = "identity"),
+  data = data_lay)
+m2_lay
+summary(m2_lay)
+confint(m2_lay)
+
+# CIs of the random effects as variances (for the table)
+ci_m2_lay <- confint(m2_lay)
+ci_m2_lay[grepl("Std.Dev|sigma", rownames(ci_m2_lay)), , drop = FALSE]^2
+
+# Check residuals for mixed model assumptions
+par(mfrow = c(1, 3))
+hist(residuals(m2_lay), main = "Residuals m2_lay")
+qqnorm(residuals(m2_lay), main = "QQ-plot m2_lay"); qqline(residuals(m2_lay))
+plot(fitted(m2_lay), residuals(m2_lay), xlab = "Fitted", ylab = "Residuals", main = "Residuals vs fitted"); abline(h = 0, lty = 2)
+par(mfrow = c(1, 1))
+
+# Calculate repeatability based on m2_lay
+# Extract variance components
+print(glmmTMB::VarCorr(m2_lay))
+
+var_individual_m2 <- as.numeric(glmmTMB::VarCorr(m2_lay)$cond$individual_id[1, 1])
+var_year_m2       <- as.numeric(glmmTMB::VarCorr(m2_lay)$cond$year_f[1, 1])
+var_residual_m2   <- sigma(m2_lay)^2
+
+# Total variance = individual + year + residual
+var_total_m2 <- var_individual_m2 + var_year_m2 + var_residual_m2
+
+# Calculate repeatability
+R_id_m2_lay <- var_individual_m2 / var_total_m2
+R_yr_m2_lay <- var_year_m2 / var_total_m2
+R_id_m2_lay
+R_yr_m2_lay
+var_individual_m2
+var_year_m2
+var_residual_m2
+```
+
+## Model 3: individual_id and year are fitted as random effects, and spring temperature is fitted as a fixed effect to account for repeated measurements within females, year-level variation, and the population-level effect of spring temperature
+```{r}
+m3_lay <- glmmTMB::glmmTMB(layingdate ~ Tspring_c + (1|individual_id) + (1|year_f), 
+  family = gaussian(link = "identity"),
+  data = data_lay)
+m3_lay
+summary(m3_lay)
+confint(m3_lay)
+
+# CIs of the random effects as variances (for the table)
+ci_m3_lay <- confint(m3_lay)
+ci_m3_lay[grepl("Std.Dev|sigma", rownames(ci_m3_lay)), , drop = FALSE]^2
+
+# Check residuals for mixed model assumptions
+par(mfrow = c(1, 3))
+hist(residuals(m3_lay), main = "Residuals m3_lay")
+qqnorm(residuals(m3_lay), main = "QQ-plot m3_lay"); qqline(residuals(m3_lay))
+plot(fitted(m3_lay), residuals(m3_lay), xlab = "Fitted", ylab = "Residuals", main = "Residuals vs fitted"); abline(h = 0, lty = 2)
+par(mfrow = c(1, 1))
+
+# Calculate repeatability based on m3_lay
+# (adjusted repeatability: variances that remain after accounting for spring temperature)
+print(glmmTMB::VarCorr(m3_lay))
+
+var_individual_m3 <- as.numeric(glmmTMB::VarCorr(m3_lay)$cond$individual_id[1, 1])
+var_year_m3       <- as.numeric(glmmTMB::VarCorr(m3_lay)$cond$year_f[1, 1])
+var_residual_m3   <- sigma(m3_lay)^2
+
+var_total_m3 <- var_individual_m3 + var_year_m3 + var_residual_m3
+
+R_id_m3_lay <- var_individual_m3 / var_total_m3
+R_yr_m3_lay <- var_year_m3 / var_total_m3
+R_id_m3_lay
+R_yr_m3_lay
+var_individual_m3
+var_year_m3
+var_residual_m3
+
+# Proportion of the among-year variance that is explained by spring temperature (m2 -> m3)
+1 - var_year_m3 / var_year_m2
+```
+
+## Model 4: individual_id, year, and nestbox are fitted as random effects, and spring temperature is fitted as a fixed effect to account for repeated measurements within females, year-level variation, nestbox-level variation, and the population-level effect of spring temperature
+```{r}
+m4_lay <- glmmTMB::glmmTMB(layingdate ~ Tspring_c + (1|individual_id) + (1|year_f) + (1|nestbox_id), 
+  family = gaussian(link = "identity"),
+  data = data_lay)
+m4_lay
+summary(m4_lay)
+confint(m4_lay)
+
+# CIs of the random effects as variances (for the table)
+ci_m4_lay <- confint(m4_lay)
+ci_m4_lay[grepl("Std.Dev|sigma", rownames(ci_m4_lay)), , drop = FALSE]^2
+
+# Check residuals for mixed model assumptions
+par(mfrow = c(1, 3))
+hist(residuals(m4_lay), main = "Residuals m4_lay")
+qqnorm(residuals(m4_lay), main = "QQ-plot m4_lay"); qqline(residuals(m4_lay))
+plot(fitted(m4_lay), residuals(m4_lay), xlab = "Fitted", ylab = "Residuals", main = "Residuals vs fitted"); abline(h = 0, lty = 2)
+par(mfrow = c(1, 1))
+
+# Calculate repeatability based on m4_lay
+print(glmmTMB::VarCorr(m4_lay))
+
+var_individual_m4 <- as.numeric(glmmTMB::VarCorr(m4_lay)$cond$individual_id[1, 1])
+var_year_m4       <- as.numeric(glmmTMB::VarCorr(m4_lay)$cond$year_f[1, 1])
+var_nestbox_m4    <- as.numeric(glmmTMB::VarCorr(m4_lay)$cond$nestbox_id[1, 1])
+var_residual_m4   <- sigma(m4_lay)^2
+
+# Total variance = individual + year + nestbox + residual
+var_total_m4 <- var_individual_m4 + var_year_m4 + var_nestbox_m4 + var_residual_m4
+
+R_id_m4_lay   <- var_individual_m4 / var_total_m4
+R_yr_m4_lay   <- var_year_m4 / var_total_m4
+R_nest_m4_lay <- var_nestbox_m4 / var_total_m4
+R_id_m4_lay
+R_yr_m4_lay
+R_nest_m4_lay
+var_individual_m4
+var_year_m4
+var_nestbox_m4
+var_residual_m4
+```
+
+## Model 5: within and between individual effects of spring temperature are fitted as fixed effects, and individual_id, year and nestbox are fitted as a random effect to account for repeated measurements within females, year-level variation, nestbox-level variation
+```{r}
+# Within and between subject centering
+# (based on data_lay, so only the records that are in the model are used)
+data_lay <- data_lay |>
+  dplyr::group_by(individual_id) |>
+  dplyr::mutate(
+    T_between = mean(Tspring_c, na.rm = TRUE),   # the average spring temperature a female experienced (between-individual effect)
+    T_within  = Tspring_c - T_between            # deviation from her own average (within-individual effect)
+  ) |>
+  dplyr::ungroup()
+
+# model fitting
+m5_lay <- glmmTMB::glmmTMB(layingdate ~ T_within + T_between + (1|individual_id) + (1|year_f) + (1|nestbox_id), 
+  family = gaussian(link = "identity"),
+  data = data_lay)
+m5_lay
+summary(m5_lay)
+confint(m5_lay)
+
+# CIs of the random effects as variances (for the table)
+ci_m5_lay <- confint(m5_lay)
+ci_m5_lay[grepl("Std.Dev|sigma", rownames(ci_m5_lay)), , drop = FALSE]^2
+
+# Check residuals for mixed model assumptions
+par(mfrow = c(1, 3))
+hist(residuals(m5_lay), main = "Residuals m5_lay")
+qqnorm(residuals(m5_lay), main = "QQ-plot m5_lay"); qqline(residuals(m5_lay))
+plot(fitted(m5_lay), residuals(m5_lay), xlab = "Fitted", ylab = "Residuals", main = "Residuals vs fitted"); abline(h = 0, lty = 2)
+par(mfrow = c(1, 1))
+
+# Calculate repeatability based on m5_lay
+print(glmmTMB::VarCorr(m5_lay))
+
+var_individual_m5 <- as.numeric(glmmTMB::VarCorr(m5_lay)$cond$individual_id[1, 1])
+var_year_m5       <- as.numeric(glmmTMB::VarCorr(m5_lay)$cond$year_f[1, 1])
+var_nestbox_m5    <- as.numeric(glmmTMB::VarCorr(m5_lay)$cond$nestbox_id[1, 1])
+var_residual_m5   <- sigma(m5_lay)^2
+
+var_total_m5 <- var_individual_m5 + var_year_m5 + var_nestbox_m5 + var_residual_m5
+
+R_id_m5_lay   <- var_individual_m5 / var_total_m5
+R_yr_m5_lay   <- var_year_m5 / var_total_m5
+R_nest_m5_lay <- var_nestbox_m5 / var_total_m5
+R_id_m5_lay
+R_yr_m5_lay
+R_nest_m5_lay
+var_individual_m5
+var_year_m5
+var_nestbox_m5
+var_residual_m5
+
+# Quantitative comparison: is the within-individual effect different from the between-individual effect?
+b_m5_lay  <- glmmTMB::fixef(m5_lay)$cond
+V_m5_lay  <- vcov(m5_lay)$cond
+diff_wb_lay    <- b_m5_lay[["T_within"]] - b_m5_lay[["T_between"]]
+se_diff_wb_lay <- sqrt(V_m5_lay["T_within", "T_within"] + V_m5_lay["T_between", "T_between"] -
+                         2 * V_m5_lay["T_within", "T_between"])
+z_diff_wb_lay  <- diff_wb_lay / se_diff_wb_lay
+p_diff_wb_lay  <- 2 * pnorm(-abs(z_diff_wb_lay))
+c(difference = diff_wb_lay, se = se_diff_wb_lay, z = z_diff_wb_lay, p = p_diff_wb_lay)
+```
+
+## Visualisation based on Model 5: within and between individual effects of spring temperature on laying date
+```{r}
+library(ggeffects)
+
+# Calculate per year the average spring temperature and laying date (the dots)
+data_Y_lay <- data_lay |>
+  dplyr::group_by(year) |>
+  dplyr::summarize(
+    avgT_year = mean(Tspring, na.rm = TRUE),
+    avglay_year = mean(layingdate, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# Predicted values for the between and within individual effects
+pred_between_lay <- as.data.frame(ggpredict(m5_lay, terms = "T_between"))
+pred_within_lay  <- as.data.frame(ggpredict(m5_lay, terms = "T_within"))
+
+# Put both effects on the real temperature scale:
+# between: add the mean temperature back (the centering value)
+# within: add the midrange of the yearly temperatures, so the line sits in the middle of the data
+pred_between_lay$T_plot <- pred_between_lay$x + t_centre
+T_midrange <- mean(range(data_Y_lay$avgT_year))
+pred_within_lay$T_plot  <- pred_within_lay$x + T_midrange
+
+FigureLaying <- ggplot() +
+  # yearly means
+  geom_point(data = data_Y_lay, aes(x = avgT_year, y = avglay_year),
+             alpha = 0.5, colour = "dodgerblue4", size = 5) +
+  # between-individual effect
+  geom_ribbon(data = pred_between_lay, aes(x = T_plot, ymin = conf.low, ymax = conf.high), alpha = 0.2) +
+  geom_line(data = pred_between_lay, aes(x = T_plot, y = predicted),
+            colour = "dodgerblue4", linewidth = 0.9, linetype = 5) +
+  # within-individual effect
+  geom_ribbon(data = pred_within_lay, aes(x = T_plot, ymin = conf.low, ymax = conf.high), alpha = 0.2) +
+  geom_line(data = pred_within_lay, aes(x = T_plot, y = predicted),
+            colour = "dodgerblue3", linewidth = 1.4) +
+  xlab("Spring temperature (15 March - 20 April, \u00b0C)") +
+  ylab("Laying date (April date)") +
+  theme_classic(base_size = 15)
+
+print(FigureLaying)
+ggsave(FigureLaying, filename = here::here("figures", "FigureLaying.png"), width = 8, height = 6, dpi = 300)
+```
+
+
+# CLUTCH SIZE: models, repeatability and within/between-individual effects
+```{r}
+# Drop the missing values first, so that all models (m1-m5) use exactly the same rows
+data_clu <- data_f |>
+  dplyr::filter(!is.na(clutchsize), !is.na(Tspring_c))
+
+nrow(data_f)
+nrow(data_clu)
+```
+
+## Model 1: individual_id is fitted as a random effect to account for repeated measurements within females
+```{r}
+# model fitting
+m1_clu <- glmmTMB::glmmTMB(clutchsize ~ (1|individual_id), 
+  family = gaussian(link = "identity"),
+  data = data_clu)
+m1_clu
+summary(m1_clu)
+confint(m1_clu)
+
+# CIs of the random effects as variances (for the table)
+ci_m1_clu <- confint(m1_clu)
+ci_m1_clu[grepl("Std.Dev|sigma", rownames(ci_m1_clu)), , drop = FALSE]^2
+
+# Check residuals for mixed model assumptions
+par(mfrow = c(1, 3))
+hist(residuals(m1_clu), main = "Residuals m1_clu")
+qqnorm(residuals(m1_clu), main = "QQ-plot m1_clu"); qqline(residuals(m1_clu))
+plot(fitted(m1_clu), residuals(m1_clu), xlab = "Fitted", ylab = "Residuals", main = "Residuals vs fitted"); abline(h = 0, lty = 2)
+par(mfrow = c(1, 1))
+
+# Calculate repeatability based on m1_clu
+# Extract variance components
+var_components <- as.data.frame(glmmTMB::VarCorr(m1_clu)$cond)
+print(var_components)
+names(var_components)
+
+# Random effect variance
+var_individual <- as.numeric(glmmTMB::VarCorr(m1_clu)$cond$individual_id[1, 1])
+
+# Residual variance
+var_residual <- sigma(m1_clu)^2
+
+# Calculate repeatability
+R_m1_clu <- var_individual / (var_individual + var_residual)
+R_m1_clu
+var_individual
+var_residual
+```
+
+## Model 2: individual_id and year are fitted as random effects to account for repeated measurements within females and year-level variation
+```{r}
+m2_clu <- glmmTMB::glmmTMB(clutchsize ~ +(1|individual_id) + (1|year_f), 
+  family = gaussian(link = "identity"),
+  data = data_clu)
+m2_clu
+summary(m2_clu)
+confint(m2_clu)
+
+# CIs of the random effects as variances (for the table)
+ci_m2_clu <- confint(m2_clu)
+ci_m2_clu[grepl("Std.Dev|sigma", rownames(ci_m2_clu)), , drop = FALSE]^2
+
+# Check residuals for mixed model assumptions
+par(mfrow = c(1, 3))
+hist(residuals(m2_clu), main = "Residuals m2_clu")
+qqnorm(residuals(m2_clu), main = "QQ-plot m2_clu"); qqline(residuals(m2_clu))
+plot(fitted(m2_clu), residuals(m2_clu), xlab = "Fitted", ylab = "Residuals", main = "Residuals vs fitted"); abline(h = 0, lty = 2)
+par(mfrow = c(1, 1))
+
+# Calculate repeatability based on m2_clu
+print(glmmTMB::VarCorr(m2_clu))
+
+var_individual_m2_clu <- as.numeric(glmmTMB::VarCorr(m2_clu)$cond$individual_id[1, 1])
+var_year_m2_clu       <- as.numeric(glmmTMB::VarCorr(m2_clu)$cond$year_f[1, 1])
+var_residual_m2_clu   <- sigma(m2_clu)^2
+
+var_total_m2_clu <- var_individual_m2_clu + var_year_m2_clu + var_residual_m2_clu
+
+R_id_m2_clu <- var_individual_m2_clu / var_total_m2_clu
+R_yr_m2_clu <- var_year_m2_clu / var_total_m2_clu
+R_id_m2_clu
+R_yr_m2_clu
+var_individual_m2_clu
+var_year_m2_clu
+var_residual_m2_clu
+```
+
+## Model 3: individual_id and year are fitted as random effects, and spring temperature is fitted as a fixed effect to account for repeated measurements within females, year-level variation, and the population-level effect of spring temperature
+```{r}
+m3_clu <- glmmTMB::glmmTMB(clutchsize ~ Tspring_c + (1|individual_id) + (1|year_f), 
+  family = gaussian(link = "identity"),
+  data = data_clu)
+m3_clu
+summary(m3_clu)
+confint(m3_clu)
+
+# CIs of the random effects as variances (for the table)
+ci_m3_clu <- confint(m3_clu)
+ci_m3_clu[grepl("Std.Dev|sigma", rownames(ci_m3_clu)), , drop = FALSE]^2
+
+# Check residuals for mixed model assumptions
+par(mfrow = c(1, 3))
+hist(residuals(m3_clu), main = "Residuals m3_clu")
+qqnorm(residuals(m3_clu), main = "QQ-plot m3_clu"); qqline(residuals(m3_clu))
+plot(fitted(m3_clu), residuals(m3_clu), xlab = "Fitted", ylab = "Residuals", main = "Residuals vs fitted"); abline(h = 0, lty = 2)
+par(mfrow = c(1, 1))
+
+# Calculate repeatability based on m3_clu
+# (adjusted repeatability: variances that remain after accounting for spring temperature)
+print(glmmTMB::VarCorr(m3_clu))
+
+var_individual_m3_clu <- as.numeric(glmmTMB::VarCorr(m3_clu)$cond$individual_id[1, 1])
+var_year_m3_clu       <- as.numeric(glmmTMB::VarCorr(m3_clu)$cond$year_f[1, 1])
+var_residual_m3_clu   <- sigma(m3_clu)^2
+
+var_total_m3_clu <- var_individual_m3_clu + var_year_m3_clu + var_residual_m3_clu
+
+R_id_m3_clu <- var_individual_m3_clu / var_total_m3_clu
+R_yr_m3_clu <- var_year_m3_clu / var_total_m3_clu
+R_id_m3_clu
+R_yr_m3_clu
+var_individual_m3_clu
+var_year_m3_clu
+var_residual_m3_clu
+
+# Proportion of the among-year variance that is explained by spring temperature (m2 -> m3)
+1 - var_year_m3_clu / var_year_m2_clu
+```
+
+## Model 4: individual_id, year, and nestbox are fitted as random effects, and spring temperature is fitted as a fixed effect to account for repeated measurements within females, year-level variation, nestbox-level variation, and the population-level effect of spring temperature
+```{r}
+m4_clu <- glmmTMB::glmmTMB(clutchsize ~ Tspring_c + (1|individual_id) + (1|year_f) + (1|nestbox_id), 
+  family = gaussian(link = "identity"),
+  data = data_clu)
+m4_clu
+summary(m4_clu)
+confint(m4_clu)
+
+# CIs of the random effects as variances (for the table)
+ci_m4_clu <- confint(m4_clu)
+ci_m4_clu[grepl("Std.Dev|sigma", rownames(ci_m4_clu)), , drop = FALSE]^2
+
+# Check residuals for mixed model assumptions
+par(mfrow = c(1, 3))
+hist(residuals(m4_clu), main = "Residuals m4_clu")
+qqnorm(residuals(m4_clu), main = "QQ-plot m4_clu"); qqline(residuals(m4_clu))
+plot(fitted(m4_clu), residuals(m4_clu), xlab = "Fitted", ylab = "Residuals", main = "Residuals vs fitted"); abline(h = 0, lty = 2)
+par(mfrow = c(1, 1))
+
+# Calculate repeatability based on m4_clu
+print(glmmTMB::VarCorr(m4_clu))
+
+var_individual_m4_clu <- as.numeric(glmmTMB::VarCorr(m4_clu)$cond$individual_id[1, 1])
+var_year_m4_clu       <- as.numeric(glmmTMB::VarCorr(m4_clu)$cond$year_f[1, 1])
+var_nestbox_m4_clu    <- as.numeric(glmmTMB::VarCorr(m4_clu)$cond$nestbox_id[1, 1])
+var_residual_m4_clu   <- sigma(m4_clu)^2
+
+var_total_m4_clu <- var_individual_m4_clu + var_year_m4_clu + var_nestbox_m4_clu + var_residual_m4_clu
+
+R_id_m4_clu   <- var_individual_m4_clu / var_total_m4_clu
+R_yr_m4_clu   <- var_year_m4_clu / var_total_m4_clu
+R_nest_m4_clu <- var_nestbox_m4_clu / var_total_m4_clu
+R_id_m4_clu
+R_yr_m4_clu
+R_nest_m4_clu
+var_individual_m4_clu
+var_year_m4_clu
+var_nestbox_m4_clu
+var_residual_m4_clu
+```
+
+## Model 5: within and between individual effects of spring temperature are fitted as fixed effects, and individual_id, year and nestbox are fitted as a random effect to account for repeated measurements within females, year-level variation, nestbox-level variation
+```{r}
+# Within and between subject centering
+# (based on data_clu, so only the records that are in the model are used)
+data_clu <- data_clu |>
+  dplyr::group_by(individual_id) |>
+  dplyr::mutate(
+    T_between = mean(Tspring_c, na.rm = TRUE),   # the average spring temperature a female experienced (between-individual effect)
+    T_within  = Tspring_c - T_between            # deviation from her own average (within-individual effect)
+  ) |>
+  dplyr::ungroup()
+
+# model fitting
+m5_clu <- glmmTMB::glmmTMB(clutchsize ~ T_within + T_between + (1|individual_id) + (1|year_f) + (1|nestbox_id), 
+  family = gaussian(link = "identity"),
+  data = data_clu)
+m5_clu
+summary(m5_clu)
+confint(m5_clu)
+
+# CIs of the random effects as variances (for the table)
+ci_m5_clu <- confint(m5_clu)
+ci_m5_clu[grepl("Std.Dev|sigma", rownames(ci_m5_clu)), , drop = FALSE]^2
+
+# Check residuals for mixed model assumptions
+par(mfrow = c(1, 3))
+hist(residuals(m5_clu), main = "Residuals m5_clu")
+qqnorm(residuals(m5_clu), main = "QQ-plot m5_clu"); qqline(residuals(m5_clu))
+plot(fitted(m5_clu), residuals(m5_clu), xlab = "Fitted", ylab = "Residuals", main = "Residuals vs fitted"); abline(h = 0, lty = 2)
+par(mfrow = c(1, 1))
+
+# Calculate repeatability based on m5_clu
+print(glmmTMB::VarCorr(m5_clu))
+
+var_individual_m5_clu <- as.numeric(glmmTMB::VarCorr(m5_clu)$cond$individual_id[1, 1])
+var_year_m5_clu       <- as.numeric(glmmTMB::VarCorr(m5_clu)$cond$year_f[1, 1])
+var_nestbox_m5_clu    <- as.numeric(glmmTMB::VarCorr(m5_clu)$cond$nestbox_id[1, 1])
+var_residual_m5_clu   <- sigma(m5_clu)^2
+
+var_total_m5_clu <- var_individual_m5_clu + var_year_m5_clu + var_nestbox_m5_clu + var_residual_m5_clu
+
+R_id_m5_clu   <- var_individual_m5_clu / var_total_m5_clu
+R_yr_m5_clu   <- var_year_m5_clu / var_total_m5_clu
+R_nest_m5_clu <- var_nestbox_m5_clu / var_total_m5_clu
+R_id_m5_clu
+R_yr_m5_clu
+R_nest_m5_clu
+var_individual_m5_clu
+var_year_m5_clu
+var_nestbox_m5_clu
+var_residual_m5_clu
+
+# Quantitative comparison: is the within-individual effect different from the between-individual effect?
+b_m5_clu  <- glmmTMB::fixef(m5_clu)$cond
+V_m5_clu  <- vcov(m5_clu)$cond
+diff_wb_clu    <- b_m5_clu[["T_within"]] - b_m5_clu[["T_between"]]
+se_diff_wb_clu <- sqrt(V_m5_clu["T_within", "T_within"] + V_m5_clu["T_between", "T_between"] -
+                         2 * V_m5_clu["T_within", "T_between"])
+z_diff_wb_clu  <- diff_wb_clu / se_diff_wb_clu
+p_diff_wb_clu  <- 2 * pnorm(-abs(z_diff_wb_clu))
+c(difference = diff_wb_clu, se = se_diff_wb_clu, z = z_diff_wb_clu, p = p_diff_wb_clu)
+```
+
+## Visualisation based on Model 5: within and between individual effects of spring temperature on clutch size
+```{r}
+# Calculate per year the average spring temperature and clutch size (the dots)
+data_Y_clu <- data_clu |>
+  dplyr::group_by(year) |>
+  dplyr::summarize(
+    avgT_year = mean(Tspring, na.rm = TRUE),
+    avgclu_year = mean(clutchsize, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# Predicted values for the between and within individual effects
+pred_between_clu <- as.data.frame(ggpredict(m5_clu, terms = "T_between"))
+pred_within_clu  <- as.data.frame(ggpredict(m5_clu, terms = "T_within"))
+
+# Put both effects on the real temperature scale (see laying date)
+pred_between_clu$T_plot <- pred_between_clu$x + t_centre
+T_midrange_clu <- mean(range(data_Y_clu$avgT_year))
+pred_within_clu$T_plot  <- pred_within_clu$x + T_midrange_clu
+
+FigureClutch <- ggplot() +
+  # yearly means
+  geom_point(data = data_Y_clu, aes(x = avgT_year, y = avgclu_year),
+             alpha = 0.5, colour = "dodgerblue4", size = 5) +
+  # between-individual effect
+  geom_ribbon(data = pred_between_clu, aes(x = T_plot, ymin = conf.low, ymax = conf.high), alpha = 0.2) +
+  geom_line(data = pred_between_clu, aes(x = T_plot, y = predicted),
+            colour = "dodgerblue4", linewidth = 0.9, linetype = 5) +
+  # within-individual effect
+  geom_ribbon(data = pred_within_clu, aes(x = T_plot, ymin = conf.low, ymax = conf.high), alpha = 0.2) +
+  geom_line(data = pred_within_clu, aes(x = T_plot, y = predicted),
+            colour = "dodgerblue3", linewidth = 1.4) +
+  xlab("Spring temperature (15 March - 20 April, \u00b0C)") +
+  ylab("Clutch size (eggs)") +
+  theme_classic(base_size = 15)
+
+print(FigureClutch)
+ggsave(FigureClutch, filename = here::here("figures", "FigureClutch.png"), width = 8, height = 6, dpi = 300)
+```
