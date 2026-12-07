@@ -641,3 +641,57 @@ FigureClutch <- ggplot() +
 print(FigureClutch)
 ggsave(FigureClutch, filename = here::here("figures", "FigureClutch.png"), width = 8, height = 6, dpi = 300)
 ```
+
+
+# Variance partitioning stacked barplots (like in the lecture slides)
+```{r}
+# Function: extract the variance slices of one model
+get_var_parts <- function(m, model_name, trait) {
+  vc <- glmmTMB::VarCorr(m)$cond
+  v  <- function(g) if (g %in% names(vc)) as.numeric(vc[[g]][1, 1]) else 0   # 0 if not in the model
+  data.frame(
+    trait     = trait,
+    model     = model_name,
+    component = c("Female (id)", "Year", "Nestbox", "Residual"),
+    variance  = c(v("individual_id"), v("year_f"), v("nestbox_id"), sigma(m)^2)
+  )
+}
+
+models_lay <- list(m1 = m1_lay, m2 = m2_lay, m3 = m3_lay, m4 = m4_lay, m5 = m5_lay)
+models_clu <- list(m1 = m1_clu, m2 = m2_clu, m3 = m3_clu, m4 = m4_clu, m5 = m5_clu)
+
+var_parts <- dplyr::bind_rows(
+  lapply(names(models_lay), function(n) get_var_parts(models_lay[[n]], n, "Laying date (variance in days^2)")),
+  lapply(names(models_clu), function(n) get_var_parts(models_clu[[n]], n, "Clutch size (variance in eggs^2)"))
+)
+
+# Share of each slice in the total variance of that model (= the repeatabilities)
+var_parts <- var_parts |>
+  dplyr::mutate(
+    component = factor(component, levels = c("Residual", "Nestbox", "Year", "Female (id)")),  # female at the bottom
+    model     = factor(model, levels = c("m1", "m2", "m3", "m4", "m5"))
+  ) |>
+  dplyr::group_by(trait, model) |>
+  dplyr::mutate(total = sum(variance), share = variance / total) |>
+  dplyr::ungroup()
+
+var_parts   # check: share of Female (id) = repeatability id, share of Year = repeatability year, etc.
+
+FigureVariance <- ggplot(var_parts, aes(x = model, y = variance, fill = component)) +
+  geom_col(width = 0.7, colour = "white") +
+  # percentage of the total variance in each slice (only if the slice is large enough to read)
+  geom_text(data = dplyr::filter(var_parts, share >= 0.04),
+            aes(label = paste0(round(share * 100), "%")),
+            position = position_stack(vjust = 0.5), size = 4) +
+  facet_wrap(~ trait, scales = "free_y") +
+  scale_fill_manual(values = c("Female (id)" = "#E8833A", "Year" = "#2E75B6",
+                               "Nestbox" = "#8C8C8C", "Residual" = "#A9CCE8")) +
+  scale_x_discrete(labels = c(m1 = "m1\nid", m2 = "m2\n+ year", m3 = "m3\n+ Tspring",
+                              m4 = "m4\n+ nestbox", m5 = "m5\nwithin/\nbetween")) +
+  labs(x = "Model", y = "Variance", fill = NULL) +
+  theme_classic(base_size = 15) +
+  theme(legend.position = "bottom")
+
+print(FigureVariance)
+ggsave(FigureVariance, filename = here::here("figures", "FigureVariance.png"), width = 8, height = 6, dpi = 300)
+```
