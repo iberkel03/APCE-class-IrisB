@@ -48,7 +48,7 @@ data_f <- data$fact_biometry |>
   filter(sex == 1) |>      # select for females only
   select(individual_id, nestbox_id, year, layingdate, clutchsize)
 
-# The same female-year combination sometimes appears twice (under two nestbox ids, with identical values = error?)
+# The same female-year combination sometimes appears twice under two nestbox ids, with identical values = error?: decided to look at first clutches only, so that the same female-year combination appears only once
 n_before <- nrow(data_f)
 data_f <- data_f |> distinct(individual_id, year, .keep_all = TRUE)
 message("Removed ", n_before - nrow(data_f), "duplicate female-year rows")
@@ -216,7 +216,7 @@ var_residual_m3
 1 - var_year_m3 / var_year_m2
 ```
 
-## Model 4: individual_id, year, and nestbox are fitted as random effects, and spring temperature is fitted as a fixed effect to account for repeated measurements within females, year-level variation, nestbox-level variation, and the population-level effect of spring temperature
+## Model 4: individual_id, year and nestbox are fitted as random effects, and spring temperature is fitted as a fixed effect to account for repeated measurements within females, year-level variation, nestbox-level variation, and the population-level effect of spring temperature
 ```{r}
 m4_lay <- glmmTMB::glmmTMB(layingdate ~ Tspring_c + (1|individual_id) + (1|year_f) + (1|nestbox_id), 
   family = gaussian(link = "identity"),
@@ -259,7 +259,7 @@ var_nestbox_m4
 var_residual_m4
 ```
 
-## Model 5: within and between individual effects of spring temperature are fitted as fixed effects, and individual_id, year and nestbox are fitted as a random effect to account for repeated measurements within females, year-level variation, nestbox-level variation
+## Model 5: within and between individual effects of spring temperature are fitted as fixed effects, and individual_id and nestbox are fitted as a random effect to account for repeated measurements within females, year-level variation, nestbox-level variation
 ```{r}
 # Within and between subject centering
 # (based on data_lay, so only the records that are in the model are used)
@@ -271,8 +271,8 @@ data_lay <- data_lay |>
   ) |>
   dplyr::ungroup()
 
-# model fitting
-m5_lay <- glmmTMB::glmmTMB(layingdate ~ T_within + T_between + (1|individual_id) + (1|year_f) + (1|nestbox_id), 
+# model fitting: year not in this model anymore!
+m5_lay <- glmmTMB::glmmTMB(layingdate ~ T_within + T_between + (1|individual_id) + (1|nestbox_id), 
   family = gaussian(link = "identity"),
   data = data_lay)
 m5_lay
@@ -294,20 +294,16 @@ par(mfrow = c(1, 1))
 print(glmmTMB::VarCorr(m5_lay))
 
 var_individual_m5 <- as.numeric(glmmTMB::VarCorr(m5_lay)$cond$individual_id[1, 1])
-var_year_m5       <- as.numeric(glmmTMB::VarCorr(m5_lay)$cond$year_f[1, 1])
 var_nestbox_m5    <- as.numeric(glmmTMB::VarCorr(m5_lay)$cond$nestbox_id[1, 1])
 var_residual_m5   <- sigma(m5_lay)^2
 
-var_total_m5 <- var_individual_m5 + var_year_m5 + var_nestbox_m5 + var_residual_m5
+var_total_m5 <- var_individual_m5 + var_nestbox_m5 + var_residual_m5
 
 R_id_m5_lay   <- var_individual_m5 / var_total_m5
-R_yr_m5_lay   <- var_year_m5 / var_total_m5
 R_nest_m5_lay <- var_nestbox_m5 / var_total_m5
 R_id_m5_lay
-R_yr_m5_lay
 R_nest_m5_lay
 var_individual_m5
-var_year_m5
 var_nestbox_m5
 var_residual_m5
 
@@ -339,12 +335,10 @@ data_Y_lay <- data_lay |>
 pred_between_lay <- as.data.frame(ggpredict(m5_lay, terms = "T_between"))
 pred_within_lay  <- as.data.frame(ggpredict(m5_lay, terms = "T_within"))
 
-# Put both effects on the real temperature scale:
-# between: add the mean temperature back (the centering value)
-# within: add the midrange of the yearly temperatures, so the line sits in the middle of the data
 pred_between_lay$T_plot <- pred_between_lay$x + t_centre
-T_midrange <- mean(range(data_Y_lay$avgT_year))
-pred_within_lay$T_plot  <- pred_within_lay$x + T_midrange
+#T_midrange <- mean(range(data_Y_lay$avgT_year))
+#pred_within_lay$T_plot  <- pred_within_lay$x + T_midrange
+pred_within_lay$T_plot <- pred_within_lay$x + t_centre
 
 FigureLaying <- ggplot() +
   # yearly means
@@ -551,8 +545,8 @@ data_clu <- data_clu |>
   ) |>
   dplyr::ungroup()
 
-# model fitting
-m5_clu <- glmmTMB::glmmTMB(clutchsize ~ T_within + T_between + (1|individual_id) + (1|year_f) + (1|nestbox_id), 
+# model fitting: year is not in here anymore!
+m5_clu <- glmmTMB::glmmTMB(clutchsize ~ T_within + T_between + (1|individual_id)  + (1|nestbox_id), 
   family = gaussian(link = "identity"),
   data = data_clu)
 m5_clu
@@ -574,20 +568,16 @@ par(mfrow = c(1, 1))
 print(glmmTMB::VarCorr(m5_clu))
 
 var_individual_m5_clu <- as.numeric(glmmTMB::VarCorr(m5_clu)$cond$individual_id[1, 1])
-var_year_m5_clu       <- as.numeric(glmmTMB::VarCorr(m5_clu)$cond$year_f[1, 1])
 var_nestbox_m5_clu    <- as.numeric(glmmTMB::VarCorr(m5_clu)$cond$nestbox_id[1, 1])
 var_residual_m5_clu   <- sigma(m5_clu)^2
 
-var_total_m5_clu <- var_individual_m5_clu + var_year_m5_clu + var_nestbox_m5_clu + var_residual_m5_clu
+var_total_m5_clu <- var_individual_m5_clu + var_nestbox_m5_clu + var_residual_m5_clu
 
 R_id_m5_clu   <- var_individual_m5_clu / var_total_m5_clu
-R_yr_m5_clu   <- var_year_m5_clu / var_total_m5_clu
 R_nest_m5_clu <- var_nestbox_m5_clu / var_total_m5_clu
 R_id_m5_clu
-R_yr_m5_clu
 R_nest_m5_clu
 var_individual_m5_clu
-var_year_m5_clu
 var_nestbox_m5_clu
 var_residual_m5_clu
 
@@ -617,10 +607,10 @@ data_Y_clu <- data_clu |>
 pred_between_clu <- as.data.frame(ggpredict(m5_clu, terms = "T_between"))
 pred_within_clu  <- as.data.frame(ggpredict(m5_clu, terms = "T_within"))
 
-# Put both effects on the real temperature scale (see laying date)
 pred_between_clu$T_plot <- pred_between_clu$x + t_centre
-T_midrange_clu <- mean(range(data_Y_clu$avgT_year))
-pred_within_clu$T_plot  <- pred_within_clu$x + T_midrange_clu
+#T_midrange_clu <- mean(range(data_Y_clu$avgT_year))
+#pred_within_clu$T_plot  <- pred_within_clu$x + T_midrange_clu
+pred_within_clu$T_plot <- pred_within_clu$x + t_centre
 
 FigureClutch <- ggplot() +
   # yearly means
@@ -642,56 +632,190 @@ print(FigureClutch)
 ggsave(FigureClutch, filename = here::here("figures", "FigureClutch.png"), width = 8, height = 6, dpi = 300)
 ```
 
-
-# Variance partitioning stacked barplots (like in the lecture slides)
+# Similar graphs but showing individual clutches as dots as well
+## LAYING DATE
 ```{r}
-# Function: extract the variance slices of one model
-get_var_parts <- function(m, model_name, trait) {
-  vc <- glmmTMB::VarCorr(m)$cond
-  v  <- function(g) if (g %in% names(vc)) as.numeric(vc[[g]][1, 1]) else 0   # 0 if not in the model
-  data.frame(
-    trait     = trait,
-    model     = model_name,
-    component = c("Female (id)", "Year", "Nestbox", "Residual"),
-    variance  = c(v("individual_id"), v("year_f"), v("nestbox_id"), sigma(m)^2)
-  )
-}
-
-models_lay <- list(m1 = m1_lay, m2 = m2_lay, m3 = m3_lay, m4 = m4_lay, m5 = m5_lay)
-models_clu <- list(m1 = m1_clu, m2 = m2_clu, m3 = m3_clu, m4 = m4_clu, m5 = m5_clu)
-
-var_parts <- dplyr::bind_rows(
-  lapply(names(models_lay), function(n) get_var_parts(models_lay[[n]], n, "Laying date (variance in days^2)")),
-  lapply(names(models_clu), function(n) get_var_parts(models_clu[[n]], n, "Clutch size (variance in eggs^2)"))
-)
-
-# Share of each slice in the total variance of that model (= the repeatabilities)
-var_parts <- var_parts |>
-  dplyr::mutate(
-    component = factor(component, levels = c("Residual", "Nestbox", "Year", "Female (id)")),  # female at the bottom
-    model     = factor(model, levels = c("m1", "m2", "m3", "m4", "m5"))
-  ) |>
-  dplyr::group_by(trait, model) |>
-  dplyr::mutate(total = sum(variance), share = variance / total) |>
+# Females with 2 or more records (for the individual lines)
+data_rep_lay <- data_lay |>
+  dplyr::group_by(individual_id) |>
+  dplyr::filter(dplyr::n() >= 2) |>
   dplyr::ungroup()
 
-var_parts   # check: share of Female (id) = repeatability id, share of Year = repeatability year, etc.
+FigureLaying2 <- ggplot() +
+  geom_point(data = data_lay, aes(x = Tspring, y = layingdate),
+             alpha = 0.08, colour = "grey30", size = 1,
+             position = position_jitter(width = 0.04, height = 0)) +
+  # one line per female with repeated records: makes it chaotic
+  #geom_line(data = data_rep_lay, aes(x = Tspring, y = layingdate, group = individual_id),
+            #alpha = 0.06, colour = "grey30", linewidth = 0.3) +
+  geom_point(data = data_Y_lay, aes(x = avgT_year, y = avglay_year),
+             alpha = 0.7, colour = "dodgerblue4", size = 5) +
+  geom_ribbon(data = pred_between_lay, aes(x = T_plot, ymin = conf.low, ymax = conf.high), alpha = 0.2) +
+  geom_line(data = pred_between_lay, aes(x = T_plot, y = predicted),
+            colour = "dodgerblue4", linewidth = 0.9, linetype = 5) +
+  geom_ribbon(data = pred_within_lay, aes(x = T_plot, ymin = conf.low, ymax = conf.high), alpha = 0.2) +
+  geom_line(data = pred_within_lay, aes(x = T_plot, y = predicted),
+            colour = "dodgerblue3", linewidth = 1.4) +
+  xlab("Spring temperature (15 March - 20 April, \u00b0C)") +
+  ylab("Laying date (April date)") +
+  theme_classic(base_size = 15)
 
-FigureVariance <- ggplot(var_parts, aes(x = model, y = variance, fill = component)) +
+# add title
+FigureLaying2 <- FigureLaying2 +
+  ggtitle("Laying date in relation to spring temperature") +
+  theme(plot.title = element_text(face = "bold", hjust = 0.5))
+
+print(FigureLaying2)
+ggsave(FigureLaying2, filename = here::here("figures", "FigureLaying2.png"), width = 8, height = 6, dpi = 300)
+
+
+```
+
+## CLUTCH SIZE
+```{r}
+# Females with 2 or more records (for the individual lines)
+data_rep_clu <- data_clu |>
+  dplyr::group_by(individual_id) |>
+  dplyr::filter(dplyr::n() >= 2) |>
+  dplyr::ungroup()
+
+FigureClutch2 <- ggplot() +
+  geom_point(data = data_clu, aes(x = Tspring, y = clutchsize),
+             alpha = 0.08, colour = "grey30", size = 1,
+             position = position_jitter(width = 0.04, height = 0.15)) +
+  # one line per female with repeated records: chaos
+  #geom_line(data = data_rep_clu, aes(x = Tspring, y = clutchsize, group = individual_id),
+            #alpha = 0.06, colour = "grey30", linewidth = 0.3) +
+  geom_point(data = data_Y_clu, aes(x = avgT_year, y = avgclu_year),
+             alpha = 0.7, colour = "dodgerblue4", size = 5) +
+  geom_ribbon(data = pred_between_clu, aes(x = T_plot, ymin = conf.low, ymax = conf.high), alpha = 0.2) +
+  geom_line(data = pred_between_clu, aes(x = T_plot, y = predicted),
+            colour = "dodgerblue4", linewidth = 0.9, linetype = 5) +
+  geom_ribbon(data = pred_within_clu, aes(x = T_plot, ymin = conf.low, ymax = conf.high), alpha = 0.2) +
+  geom_line(data = pred_within_clu, aes(x = T_plot, y = predicted),
+            colour = "dodgerblue3", linewidth = 1.4) +
+  xlab("Spring temperature (15 March - 20 April, \u00b0C)") +
+  ylab("Clutch size (eggs)") +
+  theme_classic(base_size = 15)
+
+# add title
+FigureClutch2 <- FigureClutch2 +
+  ggtitle("Clutch size in relation to spring temperature") +
+  theme(plot.title = element_text(face = "bold", hjust = 0.5))
+
+print(FigureClutch2)
+ggsave(FigureClutch2, filename = here::here("figures", "FigureClutch2.png"), width = 8, height = 6, dpi = 300)
+```
+
+# Variance partitioning stacked barplots (like in Marions lecture slides)
+## LAYING DATE
+```{r}
+# collect the variance slices of m1-m5 in one table
+# (each model: female id, year, nestbox, residual; a component that is not in the model gets 0)
+var_lay <- data.frame(
+  model     = rep(c("m1", "m2", "m3", "m4", "m5"), each = 4),
+  component = rep(c("Female (id)", "Year", "Nestbox", "Residual"), times = 5),
+  variance  = c(
+    # m1: id
+    as.numeric(glmmTMB::VarCorr(m1_lay)$cond$individual_id[1, 1]), 0, 0, sigma(m1_lay)^2,
+    # m2: id + year
+    as.numeric(glmmTMB::VarCorr(m2_lay)$cond$individual_id[1, 1]),
+    as.numeric(glmmTMB::VarCorr(m2_lay)$cond$year_f[1, 1]), 0, sigma(m2_lay)^2,
+    # m3: + Tspring
+    as.numeric(glmmTMB::VarCorr(m3_lay)$cond$individual_id[1, 1]),
+    as.numeric(glmmTMB::VarCorr(m3_lay)$cond$year_f[1, 1]), 0, sigma(m3_lay)^2,
+    # m4: + nestbox
+    as.numeric(glmmTMB::VarCorr(m4_lay)$cond$individual_id[1, 1]),
+    as.numeric(glmmTMB::VarCorr(m4_lay)$cond$year_f[1, 1]),
+    as.numeric(glmmTMB::VarCorr(m4_lay)$cond$nestbox_id[1, 1]), sigma(m4_lay)^2,
+    # m5: within/between (no year random effect in this model, so year = 0)
+    as.numeric(glmmTMB::VarCorr(m5_lay)$cond$individual_id[1, 1]), 0,
+    as.numeric(glmmTMB::VarCorr(m5_lay)$cond$nestbox_id[1, 1]), sigma(m5_lay)^2
+  )
+)
+
+# Share of each slice in the total variance of that model (= the repeatability)
+var_lay <- var_lay |>
+  dplyr::group_by(model) |>
+  dplyr::mutate(share = variance / sum(variance)) |>
+  dplyr::ungroup()
+
+# Order of the slices: female at the bottom, residual on top
+var_lay$component <- factor(var_lay$component,
+                            levels = c("Residual", "Nestbox", "Year", "Female (id)"))
+var_lay   
+
+# Plotting
+FigureVariance_lay <- ggplot(var_lay, aes(x = model, y = variance, fill = component)) +
   geom_col(width = 0.7, colour = "white") +
-  # percentage of the total variance in each slice (only if the slice is large enough to read)
-  geom_text(data = dplyr::filter(var_parts, share >= 0.04),
+  geom_text(data = dplyr::filter(var_lay, share >= 0.04),
             aes(label = paste0(round(share * 100), "%")),
-            position = position_stack(vjust = 0.5), size = 4) +
-  facet_wrap(~ trait, scales = "free_y") +
+            position = position_stack(vjust = 0.5), size = 4.5) +
   scale_fill_manual(values = c("Female (id)" = "#E8833A", "Year" = "#2E75B6",
                                "Nestbox" = "#8C8C8C", "Residual" = "#A9CCE8")) +
   scale_x_discrete(labels = c(m1 = "m1\nid", m2 = "m2\n+ year", m3 = "m3\n+ Tspring",
                               m4 = "m4\n+ nestbox", m5 = "m5\nwithin/\nbetween")) +
-  labs(x = "Model", y = "Variance", fill = NULL) +
+  labs(title = "Laying date", x = "Model", y = "Variance (days\u00b2)", fill = NULL) +
   theme_classic(base_size = 15) +
   theme(legend.position = "bottom")
 
-print(FigureVariance)
-ggsave(FigureVariance, filename = here::here("figures", "FigureVariance.png"), width = 8, height = 6, dpi = 300)
+print(FigureVariance_lay)
+
+ggsave(FigureVariance_lay, filename = here::here("figures", "FigureVariance_laying.png"),
+       width = 7, height = 6, dpi = 300)
+```
+
+## Clutch size: stacked bar plot of the variance slices
+```{r}
+# Collect the variance slices of m1-m5 in one table
+var_clu <- data.frame(
+  model     = rep(c("m1", "m2", "m3", "m4", "m5"), each = 4),
+  component = rep(c("Female (id)", "Year", "Nestbox", "Residual"), times = 5),
+  variance  = c(
+    # m1: id
+    as.numeric(glmmTMB::VarCorr(m1_clu)$cond$individual_id[1, 1]), 0, 0, sigma(m1_clu)^2,
+    # m2: id + year
+    as.numeric(glmmTMB::VarCorr(m2_clu)$cond$individual_id[1, 1]),
+    as.numeric(glmmTMB::VarCorr(m2_clu)$cond$year_f[1, 1]), 0, sigma(m2_clu)^2,
+    # m3: + Tspring
+    as.numeric(glmmTMB::VarCorr(m3_clu)$cond$individual_id[1, 1]),
+    as.numeric(glmmTMB::VarCorr(m3_clu)$cond$year_f[1, 1]), 0, sigma(m3_clu)^2,
+    # m4: + nestbox
+    as.numeric(glmmTMB::VarCorr(m4_clu)$cond$individual_id[1, 1]),
+    as.numeric(glmmTMB::VarCorr(m4_clu)$cond$year_f[1, 1]),
+    as.numeric(glmmTMB::VarCorr(m4_clu)$cond$nestbox_id[1, 1]), sigma(m4_clu)^2,
+    # m5: within/between (no year random effect in this model, so year = 0)
+    as.numeric(glmmTMB::VarCorr(m5_clu)$cond$individual_id[1, 1]), 0,
+    as.numeric(glmmTMB::VarCorr(m5_clu)$cond$nestbox_id[1, 1]), sigma(m5_clu)^2
+  )
+)
+
+# Share of each slice in the total variance of that model (= the repeatability)
+var_clu <- var_clu |>
+  dplyr::group_by(model) |>
+  dplyr::mutate(share = variance / sum(variance)) |>
+  dplyr::ungroup()
+
+var_clu$component <- factor(var_clu$component,
+                            levels = c("Residual", "Nestbox", "Year", "Female (id)"))
+var_clu  
+
+# Plotting
+FigureVariance_clu <- ggplot(var_clu, aes(x = model, y = variance, fill = component)) +
+  geom_col(width = 0.7, colour = "white") +
+  geom_text(data = dplyr::filter(var_clu, share >= 0.04),
+            aes(label = paste0(round(share * 100), "%")),
+            position = position_stack(vjust = 0.5), size = 4.5) +
+  scale_fill_manual(values = c("Female (id)" = "#E8833A", "Year" = "#2E75B6",
+                               "Nestbox" = "#8C8C8C", "Residual" = "#A9CCE8")) +
+  scale_x_discrete(labels = c(m1 = "m1\nid", m2 = "m2\n+ year", m3 = "m3\n+ Tspring",
+                              m4 = "m4\n+ nestbox", m5 = "m5\nwithin/\nbetween")) +
+  labs(title = "Clutch size", x = "Model", y = "Variance (eggs\u00b2)", fill = NULL) +
+  theme_classic(base_size = 15) +
+  theme(legend.position = "bottom")
+
+print(FigureVariance_clu)
+
+ggsave(FigureVariance_clu, filename = here::here("figures", "FigureVariance_clutch.png"),
+       width = 7, height = 6, dpi = 300)
 ```
